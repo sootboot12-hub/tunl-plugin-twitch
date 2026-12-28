@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Twitch Chat Plugin — tunl.ac</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: #09090b;
+      color: #fafafa;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    }
+    .card {
+      width: min(460px, 100%);
+      background: #141419;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 20px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .head { display: flex; align-items: center; gap: 12px; }
+    .ic-box {
+      width: 44px; height: 44px; border-radius: 14px;
+      display: grid; place-items: center;
+      background: rgba(145, 71, 255, 0.2);
+      border: 1px solid rgba(145, 71, 255, 0.45);
+      color: #c4b5fd;
+    }
+    h1 { font-size: 17px; font-weight: 700; }
+    p { font-size: 13px; color: #a1a1aa; line-height: 1.5; }
+    .code-row {
+      display: flex; gap: 8px; align-items: center;
+      background: #09090b; border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px; padding: 8px 10px;
+    }
+    code {
+      flex: 1; font-size: 12px; color: #e4e4e7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+    }
+    button {
+      border: 0; border-radius: 9px; padding: 7px 12px;
+      background: #9147ff; color: #fff; font-weight: 700; font-size: 12px;
+      cursor: pointer; white-space: nowrap;
+    }
+    button:hover { background: #772ce8; }
+    a { color: #bf94ff; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main id="standalone-info" class="card hidden">
+    <div class="head">
+      <div class="ic-box">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2H3v16h5v4l4-4h5l4-4V2z"/><line x1="11" y1="7" x2="11" y2="12"/><line x1="16" y1="7" x2="16" y2="12"/></svg>
+      </div>
+      <div>
+        <h1>Connect Twitch Chat</h1>
+        <p>Official Twitch IRC plugin for <a href="https://tunl.ac">tunl.ac</a></p>
+      </div>
+    </div>
+    <p>Open <b>tunl.ac → Settings → Plugins</b> and paste either the repo name or manifest URL below:</p>
+    <div class="code-row">
+      <code id="import-val">sootboot12-hub/tunl-plugin-twitch</code>
+      <button id="btn-copy" type="button">Copy</button>
+    </div>
+    <p>Manifest: <a href="./tunl-plugin.json">tunl-plugin.json</a> · Source: <a href="https://github.com/sootboot12-hub/tunl-plugin-twitch">GitHub</a></p>
+  </main>
+
+  <script>
+  (function () {
+    const isEmbedded = window.parent && window.parent !== window;
+    if (!isEmbedded) {
+      const box = document.getElementById('standalone-info');
+      box.classList.remove('hidden');
+      document.getElementById('btn-copy').addEventListener('click', async () => {
+        const val = document.getElementById('import-val').textContent;
+        try { await navigator.clipboard.writeText(val); } catch (_) {}
+        const btn = document.getElementById('btn-copy');
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+      });
+      return;
+    }
+
+    const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
+    const post = (msg) => { try { window.parent.postMessage(msg, '*'); } catch (_) {} };
+
+    let config = { channel: '', botUsername: '', botOauth: '', replyInChat: true };
+    let ws = null;
+    let hb = null;
+    let reconnectTimer = null;
+    let lastReplyAt = 0;
+
+    function parseIrc(raw) {
+      let line = String(raw || '').replace(/\r?\n$/, '');
+      if (!line) return null;
+      const tags = {};
+      let idx = 0;
+      if (line.startsWith('@')) {
+        const sp = line.indexOf(' ');
+        if (sp === -1) return null;
+        for (const p of line.slice(1, sp).split(';')) {
+          const eq = p.indexOf('=');
+          if (eq !== -1) {
+            tags[p.slice(0, eq)] = p.slice(eq + 1)
+              .replace(/\\s/g, ' ')
+              .replace(/\\:/g, ';')
+              .replace(/\\\\/g, '\\');
+          }
+        }
+        idx = sp + 1;
+      }
+      let prefix = '';
+      if (line[idx] === ':') {
+        const sp = line.indexOf(' ', idx);
+        if (sp === -1) return null;
+        prefix = line.slice(idx + 1, sp);
+        idx = sp + 1;
+      }
+      const tr = line.indexOf(' :', idx);
+      const middle = tr !== -1 ? line.slice(idx, tr) : line.slice(idx);
+      const parts = middle.trim().split(/\s+/).filter(Boolean);
+      const command = parts[0] || '';
+      const paramsArr = parts.slice(1);
+      if (tr !== -1) paramsArr.push(line.slice(tr + 2));
+      return { tags, prefix, command, params: paramsArr };
+    }
+
+    function channelDetail() {
+      if (!config.channel) return '';
+      return `#${config.channel}${config.botUsername ? ` · bot @${config.botUsername}` : ''}`;
+    }
+
+    function reportStatus(status, badge, detail) {
+      post({
+        type: 'tunl_plugin_status',
+        status,
+        badge: badge || '',
+        detail: detail !== undefined ? detail : channelDetail(),
+      });
+    }
+
+    function disconnect() {
+      clearInterval(hb);
+      clearTimeout(reconnectTimer);
+      hb = null;
+      reconnectTimer = null;
+      if (ws) {
+        const old = ws;
+        ws = null;
+        try { old.close(); } catch (_) {}
+      }
+    }
+
+    function sendReply(text) {
+      if (!ws || ws.readyState !== 1) return;
+      if (!config.replyInChat || !config.botUsername || !config.botOauth || !config.channel) return;
+      if (Date.now() - lastReplyAt < 1800) return;
+      lastReplyAt = Date.now();
+      const clean = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 420);
+      if (clean) ws.send(`PRIVMSG #${config.channel} :${clean}`);
+    }
+
+    function connect() {
+      disconnect();
+      if (!config.channel) {
+        reportStatus('disconnected', '', 'Enter a Twitch channel name to connect');
+        return;
+      }
+      reportStatus('connecting', 'Connecting');
+
+      const sock = new WebSocket(TWITCH_IRC_WS);
+      ws = sock;
+
+      sock.onopen = () => {
+        if (ws !== sock) return;
+        sock.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+        if (config.botUsername && config.botOauth) {
+          const tok = config.botOauth.startsWith('oauth:') ? config.botOauth : `oauth:${config.botOauth}`;
+          sock.send(`PASS ${tok}`);
+          sock.send(`NICK ${config.botUsername.toLowerCase()}`);
+        } else {
+          sock.send('PASS SCHMOOPIIE');
+          sock.send(`NICK justinfan${Math.floor(10000 + Math.random() * 89999)}`);
+        }
+        sock.send(`JOIN #${config.channel}`);
+        clearInterval(hb);
+        hb = setInterval(() => {
+          if (sock.readyState === 1) sock.send('PING :tmi.twitch.tv');
+        }, 240000);
+      };
+
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return;
+        for (const raw of String(ev.data || '').split(/\r?\n/)) {
+          if (!raw) continue;
+          const p = parseIrc(raw);
+          if (!p) continue;
+          if (p.command === 'PING') {
+            sock.send(`PONG :${p.params[0] || 'tmi.twitch.tv'}`);
+          } else if (p.command === 'JOIN') {
+            reportStatus('connected', 'Live');
+          } else if (p.command === 'NOTICE' && /login authentication failed/i.test(p.params[1] || '')) {
+            reportStatus('error', 'Auth error', 'Invalid Twitch bot OAuth token');
+            post({ type: 'tunl_plugin_toast', text: 'Twitch bot OAuth login failed', isError: true });
+          } else if (p.command === 'PRIVMSG') {
+            const ch = (p.params[0] || '').replace(/^#/, '').toLowerCase();
+            const login = (p.prefix.split('!')[0] || '').toLowerCase();
+            const badges = p.tags.badges || '';
+            const hasB = (k) => badges.split(',').some((b) => b.startsWith(`${k}/`));
+            const isBroadcaster = hasB('broadcaster') || login === ch;
+            const isMod = p.tags.mod === '1' || hasB('moderator') || isBroadcaster;
+            const isVip = hasB('vip') || isMod;
+            const isSub = p.tags.subscriber === '1' || hasB('subscriber') || hasB('founder') || isVip;
+
+            post({
+              type: 'tunl_plugin_chat',
+              message: {
+                id: p.tags.id || `tw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                displayName: p.tags['display-name'] || login || 'viewer',
+                username: login,
+                color: p.tags.color || '#bf94ff',
+                message: (p.params[1] || '').trim(),
+                source: 'twitch',
+                sourceLabel: 'TWITCH',
+                sourceColor: '#9147ff',
+                roles: {
+                  broadcaster: isBroadcaster,
+                  mod: isMod,
+                  vip: isVip,
+                  subscriber: isSub,
+                },
+              },
+            });
+          }
+        }
+      };
+
+      sock.onerror = () => {
+        if (ws === sock) reportStatus('error', 'Error');
+      };
+
+      sock.onclose = () => {
+        if (ws !== sock) return;
+        clearInterval(hb);
+        ws = null;
+        if (config.channel) {
+          reportStatus('connecting', 'Reconnecting');
+          reconnectTimer = setTimeout(connect, 3000);
+        } else {
+          reportStatus('disconnected', '');
+        }
+      };
+    }
+
+    function applyConfig(next) {
+      const c = next || {};
+      config = {
+        channel: String(c.channel || '').trim().toLowerCase().replace(/^#/, ''),
+        botUsername: String(c.botUsername || '').trim().toLowerCase(),
+        botOauth: String(c.botOauth || '').trim(),
+        replyInChat: c.replyInChat !== false,
+      };
+      connect();
+    }
+
+    window.addEventListener('message', (ev) => {
+      const d = ev.data || {};
+      if (d.type === 'tunl_plugin_init' || d.type === 'tunl_plugin_config') {
+        applyConfig(d.config);
+      } else if (d.type === 'tunl_plugin_event') {
+        const data = d.data || {};
+        if (data.source !== 'twitch') return;
+        if (d.event === 'build_queued') {
+          sendReply(`@${data.author} Queued (#${data.position})!`);
+        } else if (d.event === 'build_live') {
+          const verb = data.kind === 'patch' ? 'patched live' : 'live';
+          sendReply(`@${data.author} v${data.version} ${verb} (${data.seconds}s): ${data.summary}`);
+        }
+      }
+    });
+
+    window.addEventListener('beforeunload', disconnect);
+    post({ type: 'tunl_plugin_ready' });
+  })();
+  </script>
+</body>
+</html>
