@@ -134,6 +134,16 @@
       return { tags, prefix, command, params: paramsArr };
     }
 
+    function cleanChannelName(raw) {
+      let s = String(raw || '').trim();
+      if (!s) return '';
+      // Accept full URLs like https://www.twitch.tv/shroud or m.twitch.tv/shroud?foo=1
+      const urlMatch = s.match(/(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/([A-Za-z0-9_]+)/i);
+      if (urlMatch) s = urlMatch[1];
+      s = s.replace(/^[#@]+/, '').split(/[\s/?#]/)[0];
+      return s.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 32);
+    }
+
     function channelDetail() {
       if (!config.channel) return '';
       return `#${config.channel}${config.botUsername ? ` · bot @${config.botUsername}` : ''}`;
@@ -156,6 +166,10 @@
       if (ws) {
         const old = ws;
         ws = null;
+        old.onopen = null;
+        old.onmessage = null;
+        old.onerror = null;
+        old.onclose = null;
         try { old.close(); } catch (_) {}
       }
     }
@@ -175,13 +189,17 @@
         reportStatus('disconnected', '', 'Enter a Twitch channel name to connect');
         return;
       }
+      const targetChannel = config.channel;
       reportStatus('connecting', 'Connecting');
 
       const sock = new WebSocket(TWITCH_IRC_WS);
       ws = sock;
 
       sock.onopen = () => {
-        if (ws !== sock) return;
+        if (ws !== sock || config.channel !== targetChannel) {
+          try { sock.close(); } catch (_) {}
+          return;
+        }
         sock.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
         if (config.botUsername && config.botOauth) {
           const tok = config.botOauth.startsWith('oauth:') ? config.botOauth : `oauth:${config.botOauth}`;
@@ -191,7 +209,7 @@
           sock.send('PASS SCHMOOPIIE');
           sock.send(`NICK justinfan${Math.floor(10000 + Math.random() * 89999)}`);
         }
-        sock.send(`JOIN #${config.channel}`);
+        sock.send(`JOIN #${targetChannel}`);
         clearInterval(hb);
         hb = setInterval(() => {
           if (sock.readyState === 1) sock.send('PING :tmi.twitch.tv');
@@ -199,7 +217,7 @@
       };
 
       sock.onmessage = (ev) => {
-        if (ws !== sock) return;
+        if (ws !== sock || config.channel !== targetChannel) return;
         for (const raw of String(ev.data || '').split(/\r?\n/)) {
           if (!raw) continue;
           const p = parseIrc(raw);
@@ -207,12 +225,17 @@
           if (p.command === 'PING') {
             sock.send(`PONG :${p.params[0] || 'tmi.twitch.tv'}`);
           } else if (p.command === 'JOIN') {
-            reportStatus('connected', 'Live');
+            const joinedCh = (p.params[0] || '').replace(/^#/, '').toLowerCase();
+            if (joinedCh === targetChannel) {
+              reportStatus('connected', 'Live');
+              post({ type: 'tunl_plugin_toast', text: `Connected to Twitch #${targetChannel}` });
+            }
           } else if (p.command === 'NOTICE' && /login authentication failed/i.test(p.params[1] || '')) {
             reportStatus('error', 'Auth error', 'Invalid Twitch bot OAuth token');
             post({ type: 'tunl_plugin_toast', text: 'Twitch bot OAuth login failed', isError: true });
           } else if (p.command === 'PRIVMSG') {
             const ch = (p.params[0] || '').replace(/^#/, '').toLowerCase();
+            if (ch !== targetChannel) continue;
             const login = (p.prefix.split('!')[0] || '').toLowerCase();
             const badges = p.tags.badges || '';
             const hasB = (k) => badges.split(',').some((b) => b.startsWith(`${k}/`));
@@ -252,7 +275,7 @@
         if (ws !== sock) return;
         clearInterval(hb);
         ws = null;
-        if (config.channel) {
+        if (config.channel === targetChannel && targetChannel) {
           reportStatus('connecting', 'Reconnecting');
           reconnectTimer = setTimeout(connect, 3000);
         } else {
@@ -264,8 +287,8 @@
     function applyConfig(next) {
       const c = next || {};
       config = {
-        channel: String(c.channel || '').trim().toLowerCase().replace(/^#/, ''),
-        botUsername: String(c.botUsername || '').trim().toLowerCase(),
+        channel: cleanChannelName(c.channel),
+        botUsername: String(c.botUsername || '').trim().toLowerCase().replace(/^@/, ''),
         botOauth: String(c.botOauth || '').trim(),
         replyInChat: c.replyInChat !== false,
       };
