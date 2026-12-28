@@ -3,12 +3,12 @@
   "id": "twitch-chat",
   "name": "Connect Twitch Chat",
   "subtitle": "Bridge live Twitch chat into your 3D game",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "sootboot12-hub",
   "homepage": "https://github.com/sootboot12-hub/tunl-plugin-twitch",
   "color": "#9147ff",
   "icon": "<svg viewBox=\"0 0 24 24\"><path d=\"M21 2H3v16h5v4l4-4h5l4-4V2z\"/><line x1=\"11\" y1=\"7\" x2=\"11\" y2=\"12\"/><line x1=\"16\" y1=\"7\" x2=\"16\" y2=\"12\"/></svg>",
-  "entry": "./index.html?v=1.0.1",
+  "entry": "./index.html?v=1.0.2",
   "permissions": ["chat:inject", "events:read"],
   "primaryAction": "Connect Twitch",
   "disconnectAction": "Disconnect",
@@ -20,25 +20,31 @@
       "placeholder": "e.g. shroud"
     },
     {
+      "key": "triggerCommand",
+      "label": "Trigger command (optional)",
+      "type": "text",
+      "placeholder": "e.g. @pip or * (blank uses @ai)"
+    },
+    {
       "key": "botUsername",
-      "label": "Bot username",
+      "label": "Reply bot Twitch username",
       "type": "text",
       "placeholder": "mybot",
-      "group": "Optional: Bot replies back to Twitch chat"
+      "group": "Optional: Reply back in Twitch chat (needs OAuth)"
     },
     {
       "key": "botOauth",
-      "label": "OAuth token",
+      "label": "Bot OAuth token",
       "type": "password",
       "placeholder": "oauth:...",
-      "group": "Optional: Bot replies back to Twitch chat"
+      "group": "Optional: Reply back in Twitch chat (needs OAuth)"
     },
     {
       "key": "replyInChat",
       "label": "Reply in Twitch chat when prompts run",
       "type": "checkbox",
       "default": true,
-      "group": "Optional: Bot replies back to Twitch chat"
+      "group": "Optional: Reply back in Twitch chat (needs OAuth)"
     }
   ]
 }

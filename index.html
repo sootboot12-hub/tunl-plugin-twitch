@@ -93,7 +93,7 @@
     const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
     const post = (msg) => { try { window.parent.postMessage(msg, '*'); } catch (_) {} };
 
-    let config = { channel: '', botUsername: '', botOauth: '', replyInChat: true };
+    let config = { channel: '', triggerCommand: '', botUsername: '', botOauth: '', replyInChat: true };
     let ws = null;
     let hb = null;
     let reconnectTimer = null;
@@ -146,7 +146,10 @@
 
     function channelDetail() {
       if (!config.channel) return '';
-      return `#${config.channel}${config.botUsername ? ` · bot @${config.botUsername}` : ''}`;
+      const bits = [`#${config.channel}`];
+      if (config.triggerCommand) bits.push(config.triggerCommand);
+      if (config.botUsername && config.botOauth) bits.push(`bot @${config.botUsername}`);
+      return bits.join(' · ');
     }
 
     function reportStatus(status, badge, detail) {
@@ -288,6 +291,7 @@
       const c = next || {};
       config = {
         channel: cleanChannelName(c.channel),
+        triggerCommand: String(c.triggerCommand || '').trim(),
         botUsername: String(c.botUsername || '').trim().toLowerCase().replace(/^@/, ''),
         botOauth: String(c.botOauth || '').trim(),
         replyInChat: c.replyInChat !== false,
